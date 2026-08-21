@@ -17,7 +17,37 @@ func RecoverableTracks(tracks []model.Track, now time.Time, retention time.Durat
 }
 
 func CloseStaleTracks(ctx context.Context, engine *Engine, before time.Time) (int64, error) {
-	return engine.data.CloseExpired(ctx, before)
+	n, err := engine.data.CloseExpired(ctx, before)
+	if err != nil {
+		return n, err
+	}
+	// CloseExpired flips status=closed in the database without touching the in-memory
+	// active index. Reconcile the two so the swept tracks leave the candidate pool now;
+	// otherwise they'd keep absorbing close-by observations until the next ingest/reload,
+	// leaving status=closed while point_count keeps growing.
+	if n == 0 {
+		return n, nil
+	}
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	for arrayID := range engine.active {
+		tracks, err := engine.data.ListTracks(ctx, arrayID, "")
+		if err != nil {
+			return n, err
+		}
+		alive := make([]model.Track, 0, len(tracks))
+		for _, t := range tracks {
+			if model.IsActive(t.Status) {
+				alive = append(alive, t)
+			}
+		}
+		if len(alive) == 0 {
+			delete(engine.active, arrayID)
+		} else {
+			engine.active[arrayID] = alive
+		}
+	}
+	return n, nil
 }
 
 func StateCounts(tracks []model.Track) map[model.TrackStatus]int {

@@ -186,6 +186,13 @@ func (e *Engine) choose(o model.Observation, tracks []model.Track) (*model.Track
 	physical := false
 	for i := range tracks {
 		t := tracks[i]
+		// A track that has been closed (or otherwise left the active set) must never
+		// absorb new observations: doing so would leave status=closed while point_count
+		// and last_seen keep growing. This guards every ingest path, not just the operator
+		// close, so a closed track can never be re-matched even if it lingers in the index.
+		if !model.IsActive(t.Status) {
+			continue
+		}
 		m := geometry.Estimate(t.LastBearingDeg, t.LastRange, t.LastDepth, t.LastSeen.UnixNano(), o.BearingDeg, o.RangeMeters, o.DepthMeters, o.ObservedAt.UnixNano())
 		if !e.gate.Contains(m) {
 			physical = true
@@ -226,6 +233,47 @@ func (e *Engine) replaceTrack(t model.Track) {
 		}
 	}
 	e.active[t.ArrayID] = append(items, t)
+}
+
+func (e *Engine) removeTrack(arrayID, trackID string) {
+	items := e.active[arrayID]
+	for i := range items {
+		if items[i].ID == trackID {
+			e.active[arrayID] = append(items[:i], items[i+1:]...)
+			break
+		}
+	}
+	if len(e.active[arrayID]) == 0 {
+		delete(e.active, arrayID)
+	}
+}
+
+// SetTrackStatus applies an operator-driven status change (close/confirm/recover)
+// atomically: the persistent row and the in-memory active index are updated under the
+// same lock that Ingest holds, so the candidate pool reflects the new state before the
+// next observation is associated. Without this, a closed track would linger in active and
+// keep absorbing close-by observations — leaving status=closed while point_count grows.
+func (e *Engine) SetTrackStatus(ctx context.Context, id string, status model.TrackStatus) (model.Track, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	item, err := e.data.GetTrack(ctx, id)
+	if err != nil {
+		return model.Track{}, err
+	}
+	if !model.CanTransition(item.Status, status) {
+		return model.Track{}, model.ErrInvalidObservation
+	}
+	item.Status = status
+	item.UpdatedAt = time.Now().UTC()
+	if err := e.data.UpdateTrack(ctx, item); err != nil {
+		return model.Track{}, err
+	}
+	if model.IsActive(status) {
+		e.replaceTrack(item)
+	} else {
+		e.removeTrack(item.ArrayID, item.ID)
+	}
+	return item, nil
 }
 
 func (e *Engine) previousObservation(ctx context.Context, t model.Track) *model.Observation {

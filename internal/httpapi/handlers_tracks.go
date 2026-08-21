@@ -3,7 +3,6 @@ package httpapi
 import (
 	"example.com/task148/sonartrace/internal/model"
 	"net/http"
-	"time"
 )
 
 func (a *API) listTracks(w http.ResponseWriter, r *http.Request) {
@@ -51,25 +50,16 @@ func (a *API) closeTrack(w http.ResponseWriter, r *http.Request) {
 func (a *API) changeTrackStatus(w http.ResponseWriter, r *http.Request, status model.TrackStatus) {
 	ctx, cancel := contextWithTimeout(r)
 	defer cancel()
-	item, err := a.data.GetTrack(ctx, r.PathValue("id"))
+	// Delegate to the engine so the in-memory active index is updated in lockstep with
+	// the persisted status. Updating only the database would leave a closed track in the
+	// candidate pool and let the next close-by observation append points to it.
+	item, err := a.engine.SetTrackStatus(ctx, r.PathValue("id"), status)
 	if err != nil {
-		a.writeError(w, err)
-		return
-	}
-	if !model.CanTransition(item.Status, status) {
-		a.writeError(w, model.ErrInvalidObservation)
-		return
-	}
-	item.Status = status
-	item.UpdatedAt = nowUTC()
-	if err := a.data.UpdateTrack(ctx, item); err != nil {
 		a.writeError(w, err)
 		return
 	}
 	a.writeJSON(w, http.StatusOK, item)
 }
-
-func nowUTC() time.Time { return time.Now().UTC() }
 
 func (a *API) trackSummary(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := contextWithTimeout(r)
