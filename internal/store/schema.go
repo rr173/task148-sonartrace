@@ -27,7 +27,7 @@ CREATE INDEX IF NOT EXISTS track_points_time ON track_points(created_at);
 CREATE TABLE IF NOT EXISTS anomalies (
  id TEXT PRIMARY KEY, track_id TEXT NOT NULL REFERENCES tracks(id), kind TEXT NOT NULL,
  severity TEXT NOT NULL, observed_at TEXT NOT NULL, evidence TEXT NOT NULL, confirmed INTEGER NOT NULL,
- created_at TEXT NOT NULL, UNIQUE(track_id, kind, observed_at)
+ created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS reviews (
  observation_id TEXT PRIMARY KEY REFERENCES observations(id), reason TEXT NOT NULL, created_at TEXT NOT NULL

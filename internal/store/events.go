@@ -10,7 +10,7 @@ import (
 )
 
 func insertAnomaly(ctx context.Context, tx *sql.Tx, e model.AnomalyEvent) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO anomalies(id,track_id,kind,severity,observed_at,evidence,confirmed,created_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(track_id,kind,observed_at) DO NOTHING`, e.ID, e.TrackID, e.Kind, e.Severity, nowText(e.ObservedAt), e.Evidence, boolInt(e.Confirmed), nowText(e.CreatedAt))
+	_, err := tx.ExecContext(ctx, `INSERT INTO anomalies(id,track_id,kind,severity,observed_at,evidence,confirmed,created_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, e.ID, e.TrackID, e.Kind, e.Severity, nowText(e.ObservedAt), e.Evidence, boolInt(e.Confirmed), nowText(e.CreatedAt))
 	return err
 }
 

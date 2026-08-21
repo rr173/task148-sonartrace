@@ -47,7 +47,89 @@ func (s *Store) Initialize(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("create schema: %w", err)
 	}
+	if err := s.migrateAnomalyDedup(ctx); err != nil {
+		return fmt.Errorf("migrate anomaly dedup: %w", err)
+	}
 	return nil
+}
+
+// migrateAnomalyDedup removes any legacy UNIQUE(track_id, kind, observed_at)
+// constraint on the anomalies table so that event deduplication keys only on
+// the anomaly event id. Without this, two same-kind anomalies produced at the
+// same observed_at instant by different observations would be collapsed into
+// one, dropping the evidence of the second observation and making later review
+// unable to reconstruct both.
+//
+// SQLite will not DROP an index attached to a UNIQUE constraint, so a legacy
+// constraint is removed by rebuilding the table without it and copying all
+// existing rows across. The table's own foreign key (track_id -> tracks) is
+// preserved; no other table references anomalies, so the swap is safe.
+func (s *Store) migrateAnomalyDedup(ctx context.Context) error {
+	needs, err := s.anomaliesHasLegacyUnique(ctx)
+	if err != nil {
+		return err
+	}
+	if !needs {
+		return nil
+	}
+	for _, q := range []string{
+		`CREATE TABLE anomalies_new (
+ id TEXT PRIMARY KEY, track_id TEXT NOT NULL REFERENCES tracks(id), kind TEXT NOT NULL,
+ severity TEXT NOT NULL, observed_at TEXT NOT NULL, evidence TEXT NOT NULL, confirmed INTEGER NOT NULL,
+ created_at TEXT NOT NULL
+)`,
+		`INSERT INTO anomalies_new(id,track_id,kind,severity,observed_at,evidence,confirmed,created_at) SELECT id,track_id,kind,severity,observed_at,evidence,confirmed,created_at FROM anomalies`,
+		`DROP TABLE anomalies`,
+		`ALTER TABLE anomalies_new RENAME TO anomalies`,
+	} {
+		if _, err := s.db.ExecContext(ctx, q); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// anomaliesHasLegacyUnique reports whether the anomalies table carries the
+// legacy UNIQUE(track_id, kind, observed_at) constraint (created by an earlier
+// schema version). It inspects the auto-generated unique indexes and matches
+// their columns exactly, leaving the primary-key index untouched.
+func (s *Store) anomaliesHasLegacyUnique(ctx context.Context) (bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT name FROM pragma_index_list('anomalies') WHERE origin='u'`)
+	if err != nil {
+		return false, err
+	}
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			_ = rows.Close()
+			return false, err
+		}
+		names = append(names, name)
+	}
+	if err := rows.Close(); err != nil {
+		return false, err
+	}
+	for _, name := range names {
+		colRows, err := s.db.QueryContext(ctx, `SELECT name FROM pragma_index_info(?)`, name)
+		if err != nil {
+			return false, err
+		}
+		var cols []string
+		for colRows.Next() {
+			var c string
+			if err := colRows.Scan(&c); err != nil {
+				_ = colRows.Close()
+				return false, err
+			}
+			cols = append(cols, c)
+		}
+		_ = colRows.Close()
+		if len(cols) == 3 && cols[0] == "track_id" && cols[1] == "kind" && cols[2] == "observed_at" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
