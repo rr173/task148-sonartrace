@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	"example.com/task148/sonartrace/internal/model"
@@ -39,11 +40,22 @@ func (s *Store) UpdateTrack(ctx context.Context, t model.Track) error {
 }
 
 func (s *Store) ListTracks(ctx context.Context, arrayID string, status model.TrackStatus) ([]model.Track, error) {
-	query := `SELECT id,array_id,status,first_seen,last_seen,last_bearing_deg,last_range,last_depth,hits,misses,point_count,updated_at FROM tracks WHERE array_id=?`
-	args := []any{arrayID}
+	query := `SELECT id,array_id,status,first_seen,last_seen,last_bearing_deg,last_range,last_depth,hits,misses,point_count,updated_at FROM tracks`
+	args := []any{}
+	// Omit the array filter when no station is selected so duty personnel can
+	// aggregate tracks across every array; applying array_id=? to an empty id
+	// would match nothing and hide active cross-array targets.
+	var where []string
+	if arrayID != "" {
+		where = append(where, "array_id=?")
+		args = append(args, arrayID)
+	}
 	if status != "" {
-		query += ` AND status=?`
+		where = append(where, "status=?")
 		args = append(args, status)
+	}
+	if len(where) > 0 {
+		query += " WHERE " + strings.Join(where, " AND ")
 	}
 	query += ` ORDER BY last_seen DESC`
 	rows, err := s.db.QueryContext(ctx, query, args...)
