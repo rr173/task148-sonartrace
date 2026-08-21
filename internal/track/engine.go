@@ -74,17 +74,12 @@ func (e *Engine) Recover(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		alive := make([]model.Track, 0, len(tracks))
 		now := time.Now().UTC()
-		for _, t := range tracks {
-			if t.Status == model.StatusLost && now.Sub(t.LastSeen) > time.Duration(a.RetentionSec)*time.Second {
-				t.Status = model.StatusClosed
-			}
-			if model.IsActive(t.Status) {
-				alive = append(alive, t)
-			}
+		advanced, err := e.advanceTracks(ctx, a, tracks, now)
+		if err != nil {
+			return err
 		}
-		e.active[a.ID] = alive
+		e.active[a.ID] = advanced
 	}
 	return nil
 }
@@ -120,7 +115,18 @@ func (e *Engine) Ingest(ctx context.Context, o model.Observation) (model.IngestR
 		return model.IngestResult{}, model.ErrTimestampRewind
 	}
 	tracks := e.active[o.ArrayID]
-	tracks = e.expireLost(array, tracks, o.ObservedAt)
+	// Advance track state per the array's observation interval rules before any
+	// association or review handling. A confirmed/tentative track whose last
+	// contact is older than MaxGapSeconds must drop to "lost" so a later
+	// low-SNR observation that lands in the review set cannot leave the stale
+	// track looking like an active, continuous target. Lost tracks past their
+	// retention window are closed. Persist these transitions so the watch-floor
+	// view of track status stays consistent with the ingest state machine.
+	advanced, err := e.advanceTracks(ctx, array, tracks, o.ObservedAt)
+	if err != nil {
+		return model.IngestResult{}, err
+	}
+	tracks = advanced
 	e.active[o.ArrayID] = tracks
 	if o.SNR < array.MinSNR {
 		review := &model.ReviewItem{Observation: o, Reason: model.ReviewLowSignal, CreatedAt: o.ReceivedAt}
@@ -205,16 +211,70 @@ func (e *Engine) choose(o model.Observation, tracks []model.Track) (*model.Track
 }
 
 func (e *Engine) expireLost(a model.ArrayStation, tracks []model.Track, at time.Time) []model.Track {
+	return e.advanceInMemory(a, tracks, at)
+}
+
+// advanceInMemory applies the array's observation-interval rules to a set of
+// tracks without touching the database. It is the in-memory half of
+// advanceTracks and is kept so that non-ingest callers (and tests) can still
+// drop stale tracks from a working set without committing a transaction.
+func (e *Engine) advanceInMemory(a model.ArrayStation, tracks []model.Track, at time.Time) []model.Track {
+	maxGap := time.Duration(a.MaxGapSeconds) * time.Second
+	retention := time.Duration(a.RetentionSec) * time.Second
 	result := make([]model.Track, 0, len(tracks))
 	for _, t := range tracks {
-		if t.Status == model.StatusLost && at.Sub(t.LastSeen) > time.Duration(a.RetentionSec)*time.Second {
-			t.Status = model.StatusClosed
+		switch t.Status {
+		case model.StatusTentative, model.StatusConfirmed:
+			if at.Sub(t.LastSeen) > maxGap {
+				t.Status = model.StatusLost
+				t.Misses++
+			}
+		case model.StatusLost:
+			if at.Sub(t.LastSeen) > retention {
+				t.Status = model.StatusClosed
+			}
 		}
 		if model.IsActive(t.Status) {
 			result = append(result, t)
 		}
 	}
 	return result
+}
+
+// advanceTracks applies the array's observation-interval rules and persists
+// each status transition, so a low-SNR observation that lands in the review
+// set cannot leave an over-gap track posing as an active continuous target.
+// Closed tracks are dropped from the active set; status changes for the
+// remaining tracks are written back to the store.
+func (e *Engine) advanceTracks(ctx context.Context, a model.ArrayStation, tracks []model.Track, at time.Time) ([]model.Track, error) {
+	maxGap := time.Duration(a.MaxGapSeconds) * time.Second
+	retention := time.Duration(a.RetentionSec) * time.Second
+	result := make([]model.Track, 0, len(tracks))
+	for _, t := range tracks {
+		updated := t
+		switch updated.Status {
+		case model.StatusTentative, model.StatusConfirmed:
+			if at.Sub(updated.LastSeen) > maxGap {
+				updated.Status = model.StatusLost
+				updated.Misses++
+				updated.UpdatedAt = at
+			}
+		case model.StatusLost:
+			if at.Sub(updated.LastSeen) > retention {
+				updated.Status = model.StatusClosed
+				updated.UpdatedAt = at
+			}
+		}
+		if updated.Status != t.Status {
+			if err := e.data.UpdateTrack(ctx, updated); err != nil {
+				return nil, err
+			}
+		}
+		if model.IsActive(updated.Status) {
+			result = append(result, updated)
+		}
+	}
+	return result, nil
 }
 
 func (e *Engine) replaceTrack(t model.Track) {
