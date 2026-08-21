@@ -69,15 +69,26 @@ func (e *Engine) Recover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	now := time.Now().UTC()
 	for _, a := range arrays {
+		retention := time.Duration(a.RetentionSec) * time.Second
+		// Persist recover-time closures before building the in-memory view.
+		// Tracks whose retention window elapsed while the service was down are
+		// only closeable when still lost; the guard makes this idempotent across
+		// restarts so a later Recover re-reads the same closed state instead of
+		// reanimating the track as a recapture target.
+		if _, err := e.data.CloseExpiredArray(ctx, a.ID, now.Add(-retention)); err != nil {
+			return err
+		}
 		tracks, err := e.data.ListTracks(ctx, a.ID, "")
 		if err != nil {
 			return err
 		}
 		alive := make([]model.Track, 0, len(tracks))
-		now := time.Now().UTC()
 		for _, t := range tracks {
-			if t.Status == model.StatusLost && now.Sub(t.LastSeen) > time.Duration(a.RetentionSec)*time.Second {
+			if t.Status == model.StatusLost && now.Sub(t.LastSeen) > retention {
+				// Closed in the step above; mirror that in memory so the view
+				// matches the persisted state rather than the stale read.
 				t.Status = model.StatusClosed
 			}
 			if model.IsActive(t.Status) {

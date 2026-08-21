@@ -118,3 +118,16 @@ func (s *Store) CloseExpired(ctx context.Context, before time.Time) (int64, erro
 	}
 	return result.RowsAffected()
 }
+
+// CloseExpiredArray closes lost tracks for a single array whose retention
+// window has elapsed (last_seen < before). Scoping by array lets the caller
+// apply each array's own retention period. The status=lost guard keeps the
+// update idempotent and safe against concurrent transitions, so the closure
+// survives a restart instead of living only in memory.
+func (s *Store) CloseExpiredArray(ctx context.Context, arrayID string, before time.Time) (int64, error) {
+	result, err := s.db.ExecContext(ctx, `UPDATE tracks SET status=?,updated_at=? WHERE array_id=? AND status=? AND last_seen<?`, model.StatusClosed, nowText(time.Now().UTC()), arrayID, model.StatusLost, nowText(before))
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
