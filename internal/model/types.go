@@ -17,6 +17,7 @@ const (
 	ReviewPhysicalGate ReviewReason = "physical_gate"
 	ReviewLowSignal    ReviewReason = "low_signal"
 	ReviewUnmatched    ReviewReason = "unmatched"
+	ReviewAmbiguous    ReviewReason = "ambiguous_assignment"
 )
 
 type Severity string

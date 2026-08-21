@@ -129,9 +129,13 @@ func (e *Engine) Ingest(ctx context.Context, o model.Observation) (model.IngestR
 		}
 		return model.IngestResult{Observation: o, Review: review}, nil
 	}
-	best, bestScore, physical := e.choose(o, tracks)
-	if physical {
-		review := &model.ReviewItem{Observation: o, Reason: model.ReviewPhysicalGate, CreatedAt: o.ReceivedAt}
+	best, bestScore, physical, ambiguous := e.choose(o, tracks)
+	if physical || ambiguous {
+		reason := model.ReviewPhysicalGate
+		if ambiguous {
+			reason = model.ReviewAmbiguous
+		}
+		review := &model.ReviewItem{Observation: o, Reason: reason, CreatedAt: o.ReceivedAt}
 		if err := e.data.CommitIngest(ctx, o, nil, nil, review, nil); err != nil {
 			return model.IngestResult{}, err
 		}
@@ -180,10 +184,11 @@ func (e *Engine) Ingest(ctx context.Context, o model.Observation) (model.IngestR
 	return model.IngestResult{Observation: o, Track: &t, Events: events}, nil
 }
 
-func (e *Engine) choose(o model.Observation, tracks []model.Track) (*model.Track, float64, bool) {
+func (e *Engine) choose(o model.Observation, tracks []model.Track) (*model.Track, float64, bool, bool) {
 	var best *model.Track
 	bestScore := -1.0
 	physical := false
+	ambiguous := false
 	for i := range tracks {
 		t := tracks[i]
 		m := geometry.Estimate(t.LastBearingDeg, t.LastRange, t.LastDepth, t.LastSeen.UnixNano(), o.BearingDeg, o.RangeMeters, o.DepthMeters, o.ObservedAt.UnixNano())
@@ -196,12 +201,15 @@ func (e *Engine) choose(o model.Observation, tracks []model.Track) (*model.Track
 			copy := t
 			best = &copy
 			bestScore = score
+			ambiguous = false
+		} else if score == bestScore {
+			ambiguous = true
 		}
 	}
 	if best != nil {
 		physical = false
 	}
-	return best, bestScore, physical
+	return best, bestScore, physical, ambiguous
 }
 
 func (e *Engine) expireLost(a model.ArrayStation, tracks []model.Track, at time.Time) []model.Track {
