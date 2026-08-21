@@ -93,6 +93,40 @@ func (s *Store) ListTrackPoints(ctx context.Context, trackID string, limit int) 
 	return items, rows.Err()
 }
 
+// ListTrackPointsInWindow returns the points for a track whose underlying
+// observation occurred within [from, to]. Window membership is decided by the
+// observation's observed_at (event time), not by track_points.created_at
+// (which records ingest/receive time): a point for an observation that
+// happened inside the window but was ingested slightly later must still be
+// included. created_at is still selected so callers retain receive time for
+// audit.
+func (s *Store) ListTrackPointsInWindow(ctx context.Context, trackID string, from, to time.Time, limit int) ([]model.TrackPoint, error) {
+	if limit <= 0 || limit > 10000 {
+		limit = 1000
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT tp.track_id,tp.observation_id,tp.score,tp.review,tp.created_at FROM track_points tp JOIN observations o ON o.id=tp.observation_id WHERE tp.track_id=? AND o.observed_at>=? AND o.observed_at<=? ORDER BY o.observed_at DESC LIMIT ?`, trackID, nowText(from), nowText(to), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]model.TrackPoint, 0)
+	for rows.Next() {
+		var p model.TrackPoint
+		var created string
+		var review int
+		if err := rows.Scan(&p.TrackID, &p.ObservationID, &p.Score, &review, &created); err != nil {
+			return nil, err
+		}
+		p.Review = review != 0
+		p.CreatedAt, err = parseText(created)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, p)
+	}
+	return items, rows.Err()
+}
+
 func insertPoint(ctx context.Context, tx *sql.Tx, p model.TrackPoint) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO track_points(track_id,observation_id,score,review,created_at) VALUES(?,?,?,?,?)`, p.TrackID, p.ObservationID, p.Score, boolInt(p.Review), nowText(p.CreatedAt))
 	return err

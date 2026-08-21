@@ -89,16 +89,15 @@ func (a *API) exportWindow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, t := range tracks {
-		ps, err := a.data.ListTrackPoints(ctx, t.ID, parseLimit(r))
+		// Window membership is by observed_at (event time), not by the point's
+		// created_at (ingest/receive time), so late-arriving observations that
+		// happened inside the window are still exported.
+		ps, err := a.data.ListTrackPointsInWindow(ctx, t.ID, from, to, parseLimit(r))
 		if err != nil {
 			a.writeError(w, err)
 			return
 		}
-		for _, p := range ps {
-			if !p.CreatedAt.Before(from) && !p.CreatedAt.After(to) {
-				points = append(points, p)
-			}
-		}
+		points = append(points, ps...)
 		es, err := a.data.ListAnomalies(ctx, t.ID, nil, parseLimit(r))
 		if err != nil {
 			a.writeError(w, err)

@@ -90,7 +90,13 @@ func (s *Store) ListReviews(ctx context.Context, from, to time.Time, limit int) 
 	if limit <= 0 || limit > 10000 {
 		limit = 1000
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT o.id,o.array_id,o.observed_at,o.bearing_deg,o.range_meters,o.depth_meters,o.snr,o.received_at,r.reason,r.created_at FROM reviews r JOIN observations o ON o.id=r.observation_id WHERE r.created_at>=? AND r.created_at<=? ORDER BY r.created_at DESC LIMIT ?`, nowText(from), nowText(to), limit)
+	// Reviews are filtered and ordered by observation time (when the event was
+	// observed) rather than by r.created_at (when the review row was written,
+	// i.e. ingest/receive time). An observation that occurred inside the window
+	// but was ingested slightly after the window's end must still be surfaced to
+	// the on-duty operator, so the window semantics follow observed_at.
+	// received_at (o.received_at) and r.created_at are still selected for audit.
+	rows, err := s.db.QueryContext(ctx, `SELECT o.id,o.array_id,o.observed_at,o.bearing_deg,o.range_meters,o.depth_meters,o.snr,o.received_at,r.reason,r.created_at FROM reviews r JOIN observations o ON o.id=r.observation_id WHERE o.observed_at>=? AND o.observed_at<=? ORDER BY o.observed_at DESC LIMIT ?`, nowText(from), nowText(to), limit)
 	if err != nil {
 		return nil, err
 	}
