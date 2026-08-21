@@ -90,7 +90,7 @@ func (a *API) trackSummary(w http.ResponseWriter, r *http.Request) {
 		a.writeError(w, err)
 		return
 	}
-	reviews, err := a.data.CountReviews(ctx)
+	reviews, err := a.data.CountReviews(ctx, t.ArrayID)
 	if err != nil {
 		a.writeError(w, err)
 		return

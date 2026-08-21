@@ -119,8 +119,15 @@ func (s *Store) ListReviews(ctx context.Context, from, to time.Time, limit int) 
 	return items, rows.Err()
 }
 
-func (s *Store) CountReviews(ctx context.Context) (int, error) {
+// CountReviews returns the number of pending review observations. When
+// arrayID is non-empty, only reviews for observations belonging to that array
+// are counted, keeping cross-array review pressure isolated.
+func (s *Store) CountReviews(ctx context.Context, arrayID string) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM reviews`).Scan(&n)
+	if arrayID == "" {
+		err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM reviews`).Scan(&n)
+		return n, err
+	}
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM reviews r JOIN observations o ON o.id=r.observation_id WHERE o.array_id=?`, arrayID).Scan(&n)
 	return n, err
 }
