@@ -69,16 +69,20 @@ func (e *Engine) Recover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	now := time.Now().UTC()
 	for _, a := range arrays {
 		tracks, err := e.data.ListTracks(ctx, a.ID, "")
 		if err != nil {
 			return err
 		}
 		alive := make([]model.Track, 0, len(tracks))
-		now := time.Now().UTC()
 		for _, t := range tracks {
-			if t.Status == model.StatusLost && now.Sub(t.LastSeen) > time.Duration(a.RetentionSec)*time.Second {
+			if model.IsActive(t.Status) && now.Sub(t.LastSeen) > time.Duration(a.RetentionSec)*time.Second {
 				t.Status = model.StatusClosed
+				t.UpdatedAt = now
+				if err := e.data.UpdateTrack(ctx, t); err != nil {
+					return err
+				}
 			}
 			if model.IsActive(t.Status) {
 				alive = append(alive, t)
@@ -120,8 +124,14 @@ func (e *Engine) Ingest(ctx context.Context, o model.Observation) (model.IngestR
 		return model.IngestResult{}, model.ErrTimestampRewind
 	}
 	tracks := e.active[o.ArrayID]
-	tracks = e.expireLost(array, tracks, o.ObservedAt)
+	var expired []model.Track
+	tracks, expired = e.expireLost(array, tracks, o.ObservedAt)
 	e.active[o.ArrayID] = tracks
+	for i := range expired {
+		if err := e.data.UpdateTrack(ctx, expired[i]); err != nil {
+			return model.IngestResult{}, err
+		}
+	}
 	if o.SNR < array.MinSNR {
 		review := &model.ReviewItem{Observation: o, Reason: model.ReviewLowSignal, CreatedAt: o.ReceivedAt}
 		if err := e.data.CommitIngest(ctx, o, nil, nil, review, nil); err != nil {
@@ -204,17 +214,21 @@ func (e *Engine) choose(o model.Observation, tracks []model.Track) (*model.Track
 	return best, bestScore, physical
 }
 
-func (e *Engine) expireLost(a model.ArrayStation, tracks []model.Track, at time.Time) []model.Track {
+func (e *Engine) expireLost(a model.ArrayStation, tracks []model.Track, at time.Time) ([]model.Track, []model.Track) {
 	result := make([]model.Track, 0, len(tracks))
+	expired := make([]model.Track, 0)
 	for _, t := range tracks {
-		if t.Status == model.StatusLost && at.Sub(t.LastSeen) > time.Duration(a.RetentionSec)*time.Second {
+		if model.IsActive(t.Status) && at.Sub(t.LastSeen) > time.Duration(a.RetentionSec)*time.Second {
 			t.Status = model.StatusClosed
+			t.UpdatedAt = at
+			expired = append(expired, t)
+			continue
 		}
 		if model.IsActive(t.Status) {
 			result = append(result, t)
 		}
 	}
-	return result
+	return result, expired
 }
 
 func (e *Engine) replaceTrack(t model.Track) {

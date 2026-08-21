@@ -112,7 +112,7 @@ func (s *Store) CountTracks(ctx context.Context, arrayID string) (int, error) {
 }
 
 func (s *Store) CloseExpired(ctx context.Context, before time.Time) (int64, error) {
-	result, err := s.db.ExecContext(ctx, `UPDATE tracks SET status=?,updated_at=? WHERE status=? AND last_seen<?`, model.StatusClosed, nowText(time.Now().UTC()), model.StatusLost, nowText(before))
+	result, err := s.db.ExecContext(ctx, `UPDATE tracks SET status=?,updated_at=? WHERE status IN ('tentative','confirmed','lost') AND last_seen<?`, model.StatusClosed, nowText(time.Now().UTC()), nowText(before))
 	if err != nil {
 		return 0, err
 	}

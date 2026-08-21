@@ -9,7 +9,7 @@ import (
 func RecoverableTracks(tracks []model.Track, now time.Time, retention time.Duration) []model.Track {
 	result := make([]model.Track, 0)
 	for _, t := range tracks {
-		if model.IsActive(t.Status) && (t.Status != model.StatusLost || now.Sub(t.LastSeen) <= retention) {
+		if model.IsActive(t.Status) && now.Sub(t.LastSeen) <= retention {
 			result = append(result, t)
 		}
 	}
