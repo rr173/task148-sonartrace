@@ -88,7 +88,12 @@ func (a *API) exportWindow(w http.ResponseWriter, r *http.Request) {
 		a.writeError(w, err)
 		return
 	}
+	// Only keep tracks that have at least one observation point or anomaly
+	// evidence inside the window, so historical targets that merely existed
+	// outside the window are not mistaken for activity during it.
+	active := make([]model.Track, 0, len(tracks))
 	for _, t := range tracks {
+		hasEvidence := false
 		ps, err := a.data.ListTrackPoints(ctx, t.ID, parseLimit(r))
 		if err != nil {
 			a.writeError(w, err)
@@ -97,6 +102,7 @@ func (a *API) exportWindow(w http.ResponseWriter, r *http.Request) {
 		for _, p := range ps {
 			if !p.CreatedAt.Before(from) && !p.CreatedAt.After(to) {
 				points = append(points, p)
+				hasEvidence = true
 			}
 		}
 		es, err := a.data.ListAnomalies(ctx, t.ID, nil, parseLimit(r))
@@ -107,10 +113,14 @@ func (a *API) exportWindow(w http.ResponseWriter, r *http.Request) {
 		for _, e := range es {
 			if !e.ObservedAt.Before(from) && !e.ObservedAt.After(to) {
 				events = append(events, e)
+				hasEvidence = true
 			}
 		}
+		if hasEvidence {
+			active = append(active, t)
+		}
 	}
-	a.writeJSON(w, http.StatusOK, model.WindowResult{From: from, To: to, Tracks: tracks, Points: points, Anomalies: events, Reviews: reviews})
+	a.writeJSON(w, http.StatusOK, model.WindowResult{From: from, To: to, Tracks: active, Points: points, Anomalies: events, Reviews: reviews})
 }
 
 func (a *API) stats(w http.ResponseWriter, r *http.Request) {
